@@ -44,6 +44,8 @@ type Decoder struct {
 	unstable      bool
 	unstableCount int
 	stableCount   int
+
+	chunksSinceDecode int
 }
 
 const (
@@ -51,6 +53,7 @@ const (
 	stableConfidenceThreshold   = 0.65
 	unstableFramesRequired      = 3
 	stableFramesRequired        = 5
+	unstableResyncChunks        = 8
 )
 
 // NewDecoder constructs a Decoder with default settings.
@@ -131,12 +134,16 @@ func (d *Decoder) ProcessSamples(samples []float32) {
 	// 4. Frame Alignment (bits -> 80-bit frames)
 	frames := d.align.ProcessBits(bits)
 
+	decodedThisChunk := false
+
 	// 5. Frame Parsing (80-bit frames -> Timecode)
 	for _, frame := range frames {
 		// Validate frame integrity before parsing
 		if !d.parity.ValidateFrame(frame.Bits) {
 			d.droppedFrames++
-			continue
+			if !d.IsUnstable() {
+				continue
+			}
 		}
 
 		tc := d.frameParser.Parse(frame.Bits)
@@ -154,11 +161,14 @@ func (d *Decoder) ProcessSamples(samples []float32) {
 			d.stateMu.Lock()
 			d.timecode = tc
 			d.stateMu.Unlock()
+			decodedThisChunk = true
 			if d.onTimecode != nil {
 				d.onTimecode(tc)
 			}
 		}
 	}
+
+	d.updateResyncState(decodedThisChunk)
 }
 
 // GetTimecode returns the last decoded timecode.
@@ -191,6 +201,23 @@ func (d *Decoder) updateUnstableState() {
 		if d.stableCount >= stableFramesRequired {
 			d.unstable = false
 		}
+	}
+}
+
+func (d *Decoder) updateResyncState(decodedThisChunk bool) {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+
+	if decodedThisChunk {
+		d.chunksSinceDecode = 0
+		return
+	}
+
+	d.chunksSinceDecode++
+	if d.unstable && d.chunksSinceDecode >= unstableResyncChunks {
+		d.trk.Reset()
+		d.align.Reset()
+		d.chunksSinceDecode = 0
 	}
 }
 

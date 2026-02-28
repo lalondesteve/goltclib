@@ -98,7 +98,7 @@ func (t *TerminalOutput) renderANSI(tc ltc.Timecode, unstable bool) {
 
 		fr := fmt.Sprintf("%.2f fps", tc.FrameRate)
 		fmt.Fprintf(t.writer, "Frame Rate: %s\n", fr)
-		fmt.Fprintf(t.writer, "FPS: %.1f\n", t.fps)
+		fmt.Fprintf(t.writer, "Output FPS: %.1f\n", t.fps)
 
 		mode := "Non-Drop"
 		if tc.DropFrame {
