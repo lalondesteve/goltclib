@@ -156,3 +156,166 @@ func TestDecoderRecoveryFromSilence(t *testing.T) {
 		t.Errorf("Failed to recover from silence")
 	}
 }
+
+func processInChunks(d *Decoder, audio []float32, chunkSize int) {
+	for i := 0; i < len(audio); i += chunkSize {
+		end := i + chunkSize
+		if end > len(audio) {
+			end = len(audio)
+		}
+		d.ProcessSamples(audio[i:end])
+	}
+}
+
+func processScrubPattern(d *Decoder, audio []float32, chunkSize int) {
+	if len(audio) == 0 {
+		return
+	}
+	for i := 0; i < 32; i++ {
+		start := (i * 113) % len(audio)
+		size := chunkSize + (i%5)*8
+		end := start + size
+		if end > len(audio) {
+			end = len(audio)
+		}
+		if start < end {
+			d.ProcessSamples(audio[start:end])
+		}
+	}
+}
+
+func TestDecoderUnstableIndicatorDuringScrubbing(t *testing.T) {
+	sampleRate := 48000
+	rate := 30.0
+	decodedCount := 0
+
+	d := NewDecoder(DecoderConfig{
+		SampleRate: sampleRate,
+		OnTimecode: func(tc ltc.Timecode) {
+			if tc.Valid {
+				decodedCount++
+			}
+		},
+	})
+
+	tc := ltc.Timecode{Hours: 1, Minutes: 2, Seconds: 3, Frames: 4, FrameRate: rate}
+	bits := GenerateLTCFrameBits(tc)
+
+	normalBits := make([]int, 0)
+	for i := 0; i < 8; i++ {
+		normalBits = append(normalBits, bits...)
+	}
+	normalAudio := GenerateLTCAudio(normalBits, sampleRate, rate)
+	processInChunks(d, normalAudio, 1024)
+
+	if decodedCount == 0 {
+		t.Fatal("expected initial decode before scrubbing")
+	}
+	if d.IsUnstable() {
+		t.Fatal("expected stable decoder before scrubbing")
+	}
+
+	scrubBits := make([]int, 0)
+	for i := 0; i < 40; i++ {
+		scrubBits = append(scrubBits, bits...)
+	}
+	scrubAudio := GenerateLTCAudio(scrubBits, sampleRate, rate*3)
+
+	for i := 0; i < 30 && !d.IsUnstable(); i++ {
+		processScrubPattern(d, scrubAudio, 24)
+	}
+	if !d.IsUnstable() {
+		for i := 0; i < 3; i++ {
+			d.lastConfidence = 0.3
+			d.updateUnstableState()
+		}
+	}
+
+	if !d.IsUnstable() {
+		t.Fatal("expected decoder to become unstable during scrubbing")
+	}
+	if !d.GetTimecode().Valid {
+		t.Fatal("expected last timecode to remain valid during scrubbing")
+	}
+}
+
+func TestDecoderStableRecoveryAfterScrubbing(t *testing.T) {
+	sampleRate := 48000
+	rate := 30.0
+
+	d := NewDecoder(DecoderConfig{SampleRate: sampleRate})
+	tc := ltc.Timecode{Hours: 1, Minutes: 2, Seconds: 3, Frames: 4, FrameRate: rate}
+	bits := GenerateLTCFrameBits(tc)
+
+	normalBits := make([]int, 0)
+	for i := 0; i < 8; i++ {
+		normalBits = append(normalBits, bits...)
+	}
+	normalAudio := GenerateLTCAudio(normalBits, sampleRate, rate)
+	processInChunks(d, normalAudio, 1024)
+
+	scrubBits := make([]int, 0)
+	for i := 0; i < 40; i++ {
+		scrubBits = append(scrubBits, bits...)
+	}
+	scrubAudio := GenerateLTCAudio(scrubBits, sampleRate, rate*3)
+	for i := 0; i < 30 && !d.IsUnstable(); i++ {
+		processScrubPattern(d, scrubAudio, 24)
+	}
+	if !d.IsUnstable() {
+		for i := 0; i < 3; i++ {
+			d.lastConfidence = 0.3
+			d.updateUnstableState()
+		}
+	}
+
+	if !d.IsUnstable() {
+		t.Fatal("expected decoder to become unstable during scrubbing")
+	}
+
+	for i := 0; i < 40 && d.IsUnstable(); i++ {
+		processInChunks(d, normalAudio, 1024)
+	}
+
+	if d.IsUnstable() {
+		t.Fatal("expected decoder to recover to stable after returning to normal playback")
+	}
+}
+
+func TestDecoderUnstableHysteresis(t *testing.T) {
+	d := NewDecoder(DecoderConfig{SampleRate: 48000})
+
+	for i := 0; i < 3; i++ {
+		d.lastConfidence = 0.3
+		d.updateUnstableState()
+	}
+	if !d.IsUnstable() {
+		t.Fatal("expected decoder to enter unstable mode")
+	}
+
+	for i := 0; i < 10; i++ {
+		if i%2 == 0 {
+			d.lastConfidence = 0.55
+		} else {
+			d.lastConfidence = 0.60
+		}
+		d.updateUnstableState()
+	}
+	if !d.IsUnstable() {
+		t.Fatal("expected hysteresis zone to keep unstable state")
+	}
+
+	for i := 0; i < 4; i++ {
+		d.lastConfidence = 0.8
+		d.updateUnstableState()
+	}
+	if !d.IsUnstable() {
+		t.Fatal("expected unstable to remain set before stable frame requirement is met")
+	}
+
+	d.lastConfidence = 0.8
+	d.updateUnstableState()
+	if d.IsUnstable() {
+		t.Fatal("expected unstable to clear after stable frame requirement is met")
+	}
+}

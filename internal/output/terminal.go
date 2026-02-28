@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+// UnstableIndicator is implemented by decoders that can report unstable state.
+type UnstableIndicator interface {
+	IsUnstable() bool
+}
+
 // ANSI escape codes used for terminal output.
 const (
 	ANSIClear     = "\033[2J"
@@ -24,12 +29,13 @@ const (
 
 // TerminalOutput renders timecode updates to the terminal.
 type TerminalOutput struct {
-	writer         io.Writer
-	updateInterval time.Duration
-	useANSI        bool
-	lastUpdate     time.Time
-	frameCount     int
-	fps            float64
+	writer          io.Writer
+	updateInterval  time.Duration
+	useANSI         bool
+	lastUpdate      time.Time
+	frameCount      int
+	fps             float64
+	unstableChecker UnstableIndicator
 }
 
 // NewTerminalOutput creates a TerminalOutput that writes to stdout with ANSI rendering.
@@ -48,17 +54,30 @@ func NewTerminalOutputWriter(w io.Writer) *TerminalOutput {
 	}
 }
 
+// NewTerminalOutputWithUnstable creates a TerminalOutput that can display unstable state.
+func NewTerminalOutputWithUnstable(checker UnstableIndicator) *TerminalOutput {
+	return &TerminalOutput{
+		writer:          os.Stdout,
+		useANSI:         true,
+		unstableChecker: checker,
+	}
+}
+
 // Write renders a timecode update.
 func (t *TerminalOutput) Write(tc ltc.Timecode) error {
+	unstable := false
+	if t.unstableChecker != nil {
+		unstable = t.unstableChecker.IsUnstable()
+	}
 	if t.useANSI {
-		t.renderANSI(tc)
+		t.renderANSI(tc, unstable)
 	} else {
-		t.renderPlain(tc)
+		t.renderPlain(tc, unstable)
 	}
 	return nil
 }
 
-func (t *TerminalOutput) renderANSI(tc ltc.Timecode) {
+func (t *TerminalOutput) renderANSI(tc ltc.Timecode, unstable bool) {
 	t.updateFPS()
 
 	fmt.Fprint(t.writer, ANSIClear)
@@ -67,10 +86,14 @@ func (t *TerminalOutput) renderANSI(tc ltc.Timecode) {
 	fmt.Fprintf(t.writer, "%sSMPTE LTC Decoder%s\n\n", ANSIBold+ANSIGreen, ANSINormal)
 
 	if tc.Valid {
+		tcStr := tc.String()
+		if unstable {
+			tcStr += "?"
+		}
 		fmt.Fprintf(t.writer, "%s%s%s%s\n\n",
 			ANSIBold+ANSIGreen,
 			"Timecode:  ",
-			tc.String(),
+			tcStr,
 			ANSINormal)
 
 		fr := fmt.Sprintf("%.2f fps", tc.FrameRate)
@@ -83,6 +106,9 @@ func (t *TerminalOutput) renderANSI(tc ltc.Timecode) {
 		}
 		if tc.Reverse {
 			mode += fmt.Sprintf(" %s(REVERSE PLAYBACK)%s", ANSIYellow, ANSINormal)
+		}
+		if unstable {
+			mode += fmt.Sprintf(" %s[UNSTABLE]%s", ANSIYellow, ANSINormal)
 		}
 		fmt.Fprintf(t.writer, "Mode:      %s\n", mode)
 
@@ -107,9 +133,13 @@ func (t *TerminalOutput) renderANSI(tc ltc.Timecode) {
 	fmt.Fprintln(t.writer, "Press Ctrl+C to exit")
 }
 
-func (t *TerminalOutput) renderPlain(tc ltc.Timecode) {
+func (t *TerminalOutput) renderPlain(tc ltc.Timecode, unstable bool) {
 	if tc.Valid {
-		fmt.Fprintln(t.writer, tc.String())
+		tcStr := tc.String()
+		if unstable {
+			tcStr += "?"
+		}
+		fmt.Fprintln(t.writer, tcStr)
 	} else {
 		fmt.Fprintln(t.writer, "--:--:--:--")
 	}

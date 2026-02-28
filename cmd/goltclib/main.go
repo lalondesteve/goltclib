@@ -57,8 +57,20 @@ func main() {
 
 	var outputs []output.Output
 
+	d := decoder.NewDecoder(decoder.DecoderConfig{
+		SampleRate: sampleRate,
+		FrameRate:  *fpsFlag,
+		OnTimecode: func(tc ltc.Timecode) {
+			for _, out := range outputs {
+				if err := out.Write(tc); err != nil {
+					fmt.Fprintf(os.Stderr, "Output error: %v\n", err)
+				}
+			}
+		},
+	})
+
 	// Terminal output is always active
-	disp := output.NewTerminalOutput()
+	disp := output.NewTerminalOutputWithUnstable(d)
 	outputs = append(outputs, disp)
 	defer disp.Close()
 
@@ -126,18 +138,6 @@ func main() {
 		fmt.Printf("JSON output: %s\n", *jsonOutput)
 	}
 	fmt.Println()
-
-	d := decoder.NewDecoder(decoder.DecoderConfig{
-		SampleRate: sampleRate,
-		FrameRate:  *fpsFlag,
-		OnTimecode: func(tc ltc.Timecode) {
-			for _, out := range outputs {
-				if err := out.Write(tc); err != nil {
-					fmt.Fprintf(os.Stderr, "Output error: %v\n", err)
-				}
-			}
-		},
-	})
 
 	audioCfg := audio.AudioConfig{
 		SampleRate: sampleRate,

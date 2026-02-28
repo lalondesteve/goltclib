@@ -40,7 +40,18 @@ type Decoder struct {
 	lastConfidence float64
 	droppedFrames  uint64
 	silenceChunks  int
+
+	unstable      bool
+	unstableCount int
+	stableCount   int
 }
+
+const (
+	unstableConfidenceThreshold = 0.5
+	stableConfidenceThreshold   = 0.65
+	unstableFramesRequired      = 3
+	stableFramesRequired        = 5
+)
 
 // NewDecoder constructs a Decoder with default settings.
 func NewDecoder(cfg DecoderConfig) *Decoder {
@@ -111,6 +122,10 @@ func (d *Decoder) ProcessSamples(samples []float32) {
 	}
 	if len(bitEvents) > 0 {
 		d.lastConfidence = totalConf / float64(len(bitEvents))
+		d.updateUnstableState()
+	} else if len(transitions) > 0 {
+		d.lastConfidence = 0
+		d.updateUnstableState()
 	}
 
 	// 4. Frame Alignment (bits -> 80-bit frames)
@@ -158,4 +173,30 @@ func (d *Decoder) DroppedFrames() uint64 {
 	d.stateMu.RLock()
 	defer d.stateMu.RUnlock()
 	return d.droppedFrames
+}
+
+func (d *Decoder) updateUnstableState() {
+	d.stateMu.Lock()
+	defer d.stateMu.Unlock()
+
+	if d.lastConfidence < unstableConfidenceThreshold {
+		d.unstableCount++
+		d.stableCount = 0
+		if d.unstableCount >= unstableFramesRequired {
+			d.unstable = true
+		}
+	} else if d.lastConfidence > stableConfidenceThreshold {
+		d.stableCount++
+		d.unstableCount = 0
+		if d.stableCount >= stableFramesRequired {
+			d.unstable = false
+		}
+	}
+}
+
+// IsUnstable returns true if the decoder is in unstable mode (for terminal display only).
+func (d *Decoder) IsUnstable() bool {
+	d.stateMu.RLock()
+	defer d.stateMu.RUnlock()
+	return d.unstable
 }

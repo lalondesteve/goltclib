@@ -16,6 +16,9 @@ type BitClock struct {
 
 	bitCount int
 	dropouts int
+
+	dtHistory  []float64
+	maxHistory int
 }
 
 // NewBitClock constructs a BitClock with the given sample and frame rates.
@@ -26,6 +29,8 @@ func NewBitClock(sampleRate int, frameRate float64) *BitClock {
 		frameRate:   frameRate,
 		clockTarget: clockTarget,
 		halfOne:     false,
+		maxHistory:  16,
+		dtHistory:   make([]float64, 0, 16),
 	}
 }
 
@@ -53,10 +58,31 @@ func (bc *BitClock) ProcessTransitions(transitions []signal.Transition) []BitEve
 
 		bc.lastPosition = trans.SamplePosition
 
-		// A dropout or severe speed change - reset state
+		// A dropout or severe speed change - be more tolerant during scrubbing
 		if dt > bc.clockTarget*1.75 {
-			bc.halfOne = false
 			bc.dropouts++
+			variance := bc.TimingVariance()
+			// If we have high timing variance (scrubbing), process with low confidence
+			// instead of resetting
+			if variance > 0.5 {
+				// Process with very low confidence
+				conf := 0.1
+				bitEvents = append(bitEvents, BitEvent{
+					BitValue:    0,
+					SampleStart: trans.SamplePosition - uint64(dt),
+					SampleEnd:   trans.SamplePosition,
+					Transitions: 1,
+					Confidence:  conf,
+				})
+				bc.bitCount++
+				bc.dtHistory = bc.appendDtHistory(dt)
+				if bc.dropouts > 32 {
+					bc.Reset()
+				}
+				continue
+			}
+			// High dropout count and low variance - full reset
+			bc.halfOne = false
 			if bc.dropouts > 16 {
 				bc.Reset()
 			}
@@ -89,6 +115,7 @@ func (bc *BitClock) ProcessTransitions(transitions []signal.Transition) []BitEve
 
 			// Smooth clock target
 			bc.clockTarget = (bc.clockTarget*7.0 + dt) / 8.0
+			bc.dtHistory = bc.appendDtHistory(dt)
 		} else {
 			if bc.halfOne {
 				// Second half of a '1'
@@ -110,6 +137,7 @@ func (bc *BitClock) ProcessTransitions(transitions []signal.Transition) []BitEve
 
 				// Smooth clock target based on the full bit length (2 * dt)
 				bc.clockTarget = (bc.clockTarget*7.0 + dt*2.0) / 8.0
+				bc.dtHistory = bc.appendDtHistory(dt)
 			} else {
 				// First half of a '1'
 				bc.halfOne = true
@@ -134,6 +162,33 @@ func (bc *BitClock) Reset() {
 	bc.halfOne = false
 	bc.initialized = false
 	bc.clockTarget = float64(bc.sampleRate) / (80.0 * bc.frameRate)
+	bc.dtHistory = make([]float64, 0, bc.maxHistory)
+}
+
+func (bc *BitClock) appendDtHistory(dt float64) []float64 {
+	bc.dtHistory = append(bc.dtHistory, dt)
+	if len(bc.dtHistory) > bc.maxHistory {
+		bc.dtHistory = bc.dtHistory[1:]
+	}
+	return bc.dtHistory
+}
+
+// TimingVariance returns the variance of recent dt values (for jitter detection).
+func (bc *BitClock) TimingVariance() float64 {
+	if len(bc.dtHistory) < 4 {
+		return 0
+	}
+	var sum, mean float64
+	for _, v := range bc.dtHistory {
+		sum += v
+	}
+	mean = sum / float64(len(bc.dtHistory))
+	var variance float64
+	for _, v := range bc.dtHistory {
+		diff := v - mean
+		variance += diff * diff
+	}
+	return variance / float64(len(bc.dtHistory))
 }
 
 // BitPeriod returns the current bit period in samples.
