@@ -39,6 +39,7 @@ type Decoder struct {
 	lastLevel      ltc.SignalLevel
 	lastConfidence float64
 	droppedFrames  uint64
+	silenceChunks  int
 }
 
 // NewDecoder constructs a Decoder with default settings.
@@ -72,6 +73,18 @@ func (d *Decoder) ProcessSamples(samples []float32) {
 	quality := signal.AnalyzeSignalQuality(samples)
 	d.lastDBFS = quality.DBFS
 	d.lastLevel = quality.Level
+
+	if quality.Level == ltc.SignalLevelNone {
+		d.silenceChunks++
+		// If we have more than 100ms of silence, reset tracker and aligner
+		// Assuming typical chunk size is ~10-20ms
+		if d.silenceChunks > 10 {
+			d.trk.Reset()
+			d.align.Reset()
+		}
+	} else {
+		d.silenceChunks = 0
+	}
 
 	transitions := d.sigProcessor.Process(samples, d.totalSamples)
 	d.totalSamples += uint64(len(samples))

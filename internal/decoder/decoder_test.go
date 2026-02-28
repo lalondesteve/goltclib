@@ -72,3 +72,87 @@ func TestDecoderConfiguredFrameRate(t *testing.T) {
 		t.Errorf("expected configured frame rate 25, got %f", d.configFrameRate)
 	}
 }
+
+func TestDecoderRecoveryFromScrubbing(t *testing.T) {
+	sampleRate := 48000
+	rate := 30.0
+
+	d := NewDecoder(DecoderConfig{
+		SampleRate: sampleRate,
+	})
+
+	tc := ltc.Timecode{Hours: 1, Minutes: 2, Seconds: 3, Frames: 4, FrameRate: rate}
+	bits := GenerateLTCFrameBits(tc)
+
+	// 1. Initial decode
+	allBits := make([]int, 0)
+	for i := 0; i < 5; i++ {
+		allBits = append(allBits, bits...)
+	}
+	audio := GenerateLTCAudio(allBits, sampleRate, rate)
+	d.ProcessSamples(audio)
+	if !d.GetTimecode().Valid {
+		t.Fatal("Initial decode failed")
+	}
+
+	// 2. Simulate scrubbing (3x speed)
+	scrubBits := make([]int, 0)
+	for i := 0; i < 50; i++ {
+		scrubBits = append(scrubBits, bits...)
+	}
+	scrubAudio := GenerateLTCAudio(scrubBits, sampleRate, rate*3)
+	d.ProcessSamples(scrubAudio)
+
+	// 3. Normal playback again
+	// Should recover within a few frames
+	recovered := false
+	for i := 0; i < 10; i++ {
+		d.ProcessSamples(audio)
+		if d.GetTimecode().Valid && d.GetTimecode().Hours == 1 {
+			recovered = true
+			break
+		}
+	}
+
+	if !recovered {
+		t.Errorf("Failed to recover from scrubbing")
+	}
+}
+
+func TestDecoderRecoveryFromSilence(t *testing.T) {
+	sampleRate := 48000
+	rate := 30.0
+
+	d := NewDecoder(DecoderConfig{
+		SampleRate: sampleRate,
+	})
+
+	tc := ltc.Timecode{Hours: 1, Minutes: 2, Seconds: 3, Frames: 4, FrameRate: rate}
+	bits := GenerateLTCFrameBits(tc)
+	audio := GenerateLTCAudio(bits, sampleRate, rate)
+
+	// 1. Silence
+	silence := make([]float32, 4800) // 100ms
+	d.ProcessSamples(silence)
+
+	// 2. Resume playback
+	// Duplicate bits to allow sync
+	allBits := make([]int, 0)
+	for i := 0; i < 5; i++ {
+		allBits = append(allBits, bits...)
+	}
+	audio = GenerateLTCAudio(allBits, sampleRate, rate)
+
+	recovered := false
+	for i := 0; i < 10; i++ {
+		d.ProcessSamples(audio)
+		if d.GetTimecode().Valid && d.GetTimecode().Hours == 1 {
+			recovered = true
+			break
+		}
+	}
+
+	if !recovered {
+		t.Errorf("Failed to recover from silence")
+	}
+}

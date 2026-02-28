@@ -20,12 +20,19 @@ func CalculateThresholdsFromRMS(rms float32) (positive, negative float32) {
 	return positive, negative
 }
 
+// MinThreshold is the minimum threshold to avoid triggering on noise.
+const MinThreshold = 0.01
+
 // AutoAdjustThresholds updates thresholds based on current samples.
 func (s *SignalProcessor) AutoAdjustThresholds(samples []float32) {
 	peak := CalculatePeak(samples)
-	if peak > 0 {
+	if peak > MinThreshold {
 		s.positiveThreshold = peak * ThresholdFactor
 		s.negativeThreshold = -peak * ThresholdFactor
+	} else if peak < MinThreshold/2 {
+		// If signal is very weak, don't drop thresholds too low
+		s.positiveThreshold = MinThreshold
+		s.negativeThreshold = -MinThreshold
 	}
 }
 

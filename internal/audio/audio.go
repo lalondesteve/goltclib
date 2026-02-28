@@ -1,5 +1,8 @@
 package audio
 
+// #include <stdlib.h>
+import "C"
+
 import (
 	"encoding/binary"
 	"fmt"
@@ -20,7 +23,7 @@ type AudioDevice struct {
 	config   AudioConfig
 	running  atomic.Bool
 	errChan  chan error
-	deviceID *malgo.DeviceID // keep alive to prevent cgo pointer issue
+	deviceID unsafe.Pointer // C-allocated device ID
 }
 
 // NewAudioDevice initializes a new audio capture device.
@@ -35,16 +38,17 @@ func NewAudioDevice(cfg AudioConfig) (*AudioDevice, error) {
 	deviceConfig.Capture.Channels = uint32(cfg.Channels)
 	deviceConfig.SampleRate = uint32(cfg.SampleRate)
 
-	var deviceIDPtr *malgo.DeviceID
+	var deviceIDPtr unsafe.Pointer
 	if cfg.DeviceID != "" {
 		deviceID, err := parseDeviceID(cfg.DeviceID)
 		if err != nil {
 			return nil, err
 		}
-		// Store deviceID pointer in struct to prevent it from being garbage collected
-		// This fixes the cgo pointer check issue
-		deviceIDPtr = &deviceID
-		deviceConfig.Capture.DeviceID = unsafe.Pointer(deviceIDPtr)
+		deviceIDPtr = deviceID.Pointer()
+		if deviceIDPtr == nil {
+			return nil, fmt.Errorf("failed to allocate device ID")
+		}
+		deviceConfig.Capture.DeviceID = deviceIDPtr
 	}
 
 	a := &AudioDevice{
@@ -184,6 +188,10 @@ func (a *AudioDevice) Stop() {
 func (a *AudioDevice) Close() {
 	if a.device != nil {
 		a.device.Uninit()
+	}
+	if a.deviceID != nil {
+		C.free(a.deviceID)
+		a.deviceID = nil
 	}
 	if a.context != nil {
 		a.context.Free()

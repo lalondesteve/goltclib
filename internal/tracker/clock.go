@@ -15,6 +15,7 @@ type BitClock struct {
 	initialized  bool
 
 	bitCount int
+	dropouts int
 }
 
 // NewBitClock constructs a BitClock with the given sample and frame rates.
@@ -55,8 +56,13 @@ func (bc *BitClock) ProcessTransitions(transitions []signal.Transition) []BitEve
 		// A dropout or severe speed change - reset state
 		if dt > bc.clockTarget*1.75 {
 			bc.halfOne = false
+			bc.dropouts++
+			if bc.dropouts > 16 {
+				bc.Reset()
+			}
 			continue
 		}
+		bc.dropouts = 0
 
 		// Threshold for deciding between half and full clock is typically around 0.75 * clockTarget
 		isFullClock := dt > bc.clockTarget*0.75
@@ -123,6 +129,7 @@ func (bc *BitClock) SetFrameRate(fps float64) {
 // Reset clears the internal clock state.
 func (bc *BitClock) Reset() {
 	bc.bitCount = 0
+	bc.dropouts = 0
 	bc.lastPosition = 0
 	bc.halfOne = false
 	bc.initialized = false
